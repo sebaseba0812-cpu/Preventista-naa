@@ -14616,13 +14616,22 @@ const sinVehiculo = preparados.filter(p =>
   ))
 );
 
-const pendientesAsignados = pedidos.filter(p =>
-  !estaAnulado(p) &&
-  p.repartoStatus === "pendiente" &&
-  ["1", "2"].includes(String(
-    p.vehiculoReparto || p.repartoVehiculo || ""
-  ))
-);
+const pendientesAsignados = pedidos.filter(p => {
+  const estado = String(p.status || p.estado || "")
+    .toLowerCase().trim();
+
+  const esPreparado = [
+    "preparado", "preparada",
+    "preparados", "preparadas"
+  ].includes(estado);
+
+  return !estaAnulado(p) &&
+    !esPreparado &&
+    p.repartoStatus === "pendiente" &&
+    ["1", "2"].includes(String(
+      p.vehiculoReparto || p.repartoVehiculo || ""
+    ));
+});
 
 const vehiculo1 = [
   ...preparados.filter(p =>
@@ -15349,9 +15358,13 @@ async function renderRendicionBoletas(){
     }));
 
     const pendientes = pedidos.filter(p =>
-      p.repartoStatus === "entregada" &&
-      p.rendicionStatus !== "rendida"
-    );
+  p.repartoStatus === "entregada" &&
+  p.rendicionStatus !== "rendida" &&
+  !(
+    p.paymentType === "cuenta_corriente" &&
+    p.paymentStatus === "cobrado"
+  )
+);
 
     const rendidas = pedidos.filter(p =>
       p.rendicionStatus === "rendida"
