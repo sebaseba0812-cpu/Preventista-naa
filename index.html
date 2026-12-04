@@ -10477,32 +10477,86 @@ async function guardarUbicacionAdmin(){
 
 }
   
-function toggleClientPaymentType(id){
-  let c=clients.find(x=>String(x.id)===String(id)&&x.user?.uid===user?.uid);
-  if(!c)return;
 
-  if(c.paymentType==="cuenta_corriente"){
-    c.paymentType="contado";
-    c.creditDays=0;
+async function toggleClientPaymentType(id){
+
+  let c = clients.find(x =>
+    String(x.id) === String(id) &&
+    (
+      x.user?.uid === user?.uid ||
+      x.ownerUid === user?.uid ||
+      x.preventistaUid === user?.uid
+    )
+  );
+
+  if(!c){
+    alert("No se encontró el cliente.");
+    return;
+  }
+
+  let nuevoTipo = c.paymentType || "contado";
+  let nuevosDias = Number(c.creditDays || 0);
+
+  if(nuevoTipo === "cuenta_corriente"){
+
+    nuevoTipo = "contado";
+    nuevosDias = 0;
+
   }else{
-    let days=prompt("Plazo de crédito en días:",c.creditDays||7);
-    if(days===null)return;
 
-    days=Number(days);
+    let days = prompt(
+      "Plazo de crédito en días:",
+      c.creditDays || 7
+    );
 
-    if(!Number.isFinite(days)||days<=0){
+    if(days === null) return;
+
+    days = Number(days);
+
+    if(!Number.isInteger(days) || days <= 0){
       alert("Ingresá una cantidad de días válida.");
       return;
     }
 
-    c.paymentType="cuenta_corriente";
-    c.creditDays=days;
+    nuevoTipo = "cuenta_corriente";
+    nuevosDias = days;
   }
 
-  save();
-  renderClients();
-  showSelectedClient();
+  try{
+
+    await firebaseDB
+      .collection("clients")
+      .doc(String(c.id))
+      .update({
+        paymentType: nuevoTipo,
+        creditDays: nuevosDias,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+
+    c.paymentType = nuevoTipo;
+    c.creditDays = nuevosDias;
+
+    save();
+    renderClients();
+    showSelectedClient();
+
+    alert(
+      nuevoTipo === "cuenta_corriente"
+        ? "✅ Cuenta corriente guardada en Firebase. Plazo: " + nuevosDias + " días."
+        : "✅ Cliente cambiado a contado y guardado en Firebase."
+    );
+
+  }catch(error){
+
+    console.error("Error actualizando condición de pago:", error);
+
+    alert(
+      "❌ No se pudo guardar el cambio en Firebase. No se modificó la condición local."
+    );
+
+  }
 }
+
 function normalizeWhatsappNumber(raw){
   let n=String(raw||"").replace(/[^\d]/g,"");
   if(!n)return "";
@@ -11881,6 +11935,9 @@ async function sendDraftToOffice(){
 const orderRef = firebaseDB
   .collection("orders")
   .doc(draft.sendId);
+  const clientRef = firebaseDB
+  .collection("clients")
+  .doc(String(draft.clientId));
   if(window.sendingDraft){
   alert("El pedido ya se está enviando. Esperá un momento.");
   return;
@@ -11952,9 +12009,36 @@ window.sendingDraft = true;
           throw new Error("Número de boleta inválido.");
         }
 
-        const pedidoClient = clients.find(
-          c => String(c.id) === clientId
-        );
+       
+const clienteSnap = await transaction.get(clientRef);
+
+if(!clienteSnap.exists){
+  throw new Error(
+    "No se encontró el cliente en Firebase. No se puede enviar el pedido."
+  );
+}
+
+const pedidoClient = clienteSnap.data() || {};
+
+if(
+  pedidoClient.paymentType !== "contado" &&
+  pedidoClient.paymentType !== "cuenta_corriente"
+){
+  throw new Error(
+    "El cliente no tiene una condición de pago válida. Revisá sus datos."
+  );
+}
+
+if(
+  pedidoClient.paymentType === "cuenta_corriente" &&
+  (!Number.isInteger(Number(pedidoClient.creditDays)) ||
+   Number(pedidoClient.creditDays) <= 0)
+){
+  throw new Error(
+    "El cliente tiene cuenta corriente pero no tiene un plazo válido."
+  );
+}
+
 
         const totalOriginal = Math.max(
           0,
@@ -13952,6 +14036,12 @@ ${referenciaCliente ? `<small>REFERENCIAS: ${esc(referenciaCliente)}</small>` : 
                 <div>
                   <span>FORMA DE PAGO</span>
                   <strong>${esc(formaPago)}</strong>
+                  ${esCuentaCorriente ? `
+  <div>
+    <span>PLAZO DE CRÉDITO</span>
+    <strong>${Number(o.creditDays || 0)} DÍAS</strong>
+  </div>
+` : ""}
 
                 <div>
   <span>PREVENTISTA</span>
