@@ -2769,27 +2769,31 @@ async function renderProveedores(){
   const pagosLista = document.getElementById("proveedoresPagosLista");
   const selector = document.getElementById("pagoProveedor");
   const deudaSelector = document.getElementById("deudaProveedor");
+  const deudasLista = document.getElementById("proveedoresDeudasLista");
 
   try{
-   const [proveedoresSnap, pagosSnap, deudasSnap] = await Promise.all([
-  firebaseDB.collection("proveedores").get(),
-  firebaseDB.collection("proveedoresPagos").get(),
-  firebaseDB.collection("proveedoresDeudas").get()
-]);
+    const resultados = await Promise.allSettled([
+      firebaseDB.collection("proveedores").get(),
+      firebaseDB.collection("proveedoresPagos").get(),
+      firebaseDB.collection("proveedoresDeudas").get()
+    ]);
 
-    const proveedores = proveedoresSnap.docs.map(doc => ({
+    if(resultados[0].status === "rejected"){
+      throw resultados[0].reason;
+    }
+
+    const proveedores = resultados[0].value.docs.map(doc => ({
       id: doc.id,
       ...doc.data()
     }));
 
-    const pagos = pagosSnap.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    }));
-    const deudas = deudasSnap.docs.map(doc => ({
-  id: doc.id,
-  ...doc.data()
-}));
+    const pagos = resultados[1].status === "fulfilled"
+      ? resultados[1].value.docs.map(doc => ({id: doc.id, ...doc.data()}))
+      : [];
+
+    const deudas = resultados[2].status === "fulfilled"
+      ? resultados[2].value.docs.map(doc => ({id: doc.id, ...doc.data()}))
+      : [];
 
     if(selector){
       const seleccionado = selector.value;
@@ -2802,36 +2806,72 @@ async function renderProveedores(){
         selector.value = seleccionado;
       }
     }
-if(deudaSelector){
-  const seleccionadoDeuda = deudaSelector.value;
 
-  deudaSelector.innerHTML =
-    '<option value="">Seleccionar proveedor</option>' +
-    proveedores.map(p =>
-      `<option value="${esc(p.id)}">${esc(p.nombre || "Sin nombre")}</option>`
-    ).join("");
+    if(deudaSelector){
+      const seleccionado = deudaSelector.value;
+      deudaSelector.innerHTML =
+        '<option value="">Seleccionar proveedor</option>' +
+        proveedores.map(p =>
+          `<option value="${esc(p.id)}">${esc(p.nombre || "Sin nombre")}</option>`
+        ).join("");
+      if(proveedores.some(p => p.id === seleccionado)){
+        deudaSelector.value = seleccionado;
+      }
+    }
 
-  if(proveedores.some(p => p.id === seleccionadoDeuda)){
-    deudaSelector.value = seleccionadoDeuda;
-  }
-}
+    // Calcula el saldo de cada proveedor siguiendo el orden de movimientos.
+    const saldosPorPago = {};
 
+    proveedores.forEach(proveedor => {
+      let saldo = Number(proveedor.deudaInicial || 0);
+
+      const movimientos = [
+        ...deudas
+          .filter(d => d.proveedorId === proveedor.id)
+          .map(d => ({
+            tipo: "deuda",
+            fecha: d.creadoEn || d.fecha || "",
+            importe: Number(d.importe || 0)
+          })),
+        ...pagos
+          .filter(p => p.proveedorId === proveedor.id)
+          .map(p => ({
+            tipo: "pago",
+            id: p.id,
+            fecha: p.creadoEn || p.fecha || "",
+            importe: Number(p.importe || 0)
+          }))
+      ];
+
+      movimientos.sort((a,b) =>
+        new Date(a.fecha).getTime() - new Date(b.fecha).getTime()
+      );
+
+      movimientos.forEach(m => {
+        if(m.tipo === "deuda"){
+          saldo += m.importe;
+        }else{
+          saldo -= m.importe;
+          saldosPorPago[m.id] = saldo;
+        }
+      });
+    });
+
+    // Listado de proveedores y saldos actuales.
     if(lista){
       lista.innerHTML = proveedores.length
         ? proveedores.map(p => {
-           const totalDeudas = deudas
-  .filter(d => d.proveedorId === p.id)
-  .reduce((s, d) => s + Number(d.importe || 0), 0);
+            const totalDeudas = deudas
+              .filter(d => d.proveedorId === p.id)
+              .reduce((s,d) => s + Number(d.importe || 0), 0);
 
-const totalPagado = pagos
-  .filter(pg => pg.proveedorId === p.id)
-  .reduce((s, pg) => s + Number(pg.importe || 0), 0);
+            const totalPagado = pagos
+              .filter(pg => pg.proveedorId === p.id)
+              .reduce((s,pg) => s + Number(pg.importe || 0), 0);
 
-const deudaInicial = Number(p.deudaInicial || 0);
-
-const deudaTotal = deudaInicial + totalDeudas;
-
-const saldoPendiente = deudaTotal - totalPagado;
+            const deudaInicial = Number(p.deudaInicial || 0);
+            const deudaTotal = deudaInicial + totalDeudas;
+            const saldoPendiente = deudaTotal - totalPagado;
 
             return `
               <div class="card">
@@ -2840,86 +2880,124 @@ const saldoPendiente = deudaTotal - totalPagado;
                 <p>Teléfono: ${esc(p.telefono || "-")}</p>
                 <p>Observaciones: ${esc(p.observaciones || "-")}</p>
                 <p><b>Deuda inicial:</b> ${money(deudaInicial)}</p>
-<p><b>Nuevas deudas:</b> ${money(totalDeudas)}</p>
-<p><b>Deuda total:</b> ${money(deudaTotal)}</p>
-<p><b>Total pagado:</b> ${money(totalPagado)}</p>
-<p style="color:#c2410c;font-weight:bold">
-  Saldo pendiente: ${money(Math.max(0, saldoPendiente))}
-</p>
-${saldoPendiente < 0 ? `
-  <p style="color:#15803d;font-weight:bold">
-    Crédito a favor: ${money(Math.abs(saldoPendiente))}
-  </p>
-` : ""}
+                <p><b>Nuevas deudas:</b> ${money(totalDeudas)}</p>
+                <p><b>Deuda total:</b> ${money(deudaTotal)}</p>
+                <p><b>Total pagado:</b> ${money(totalPagado)}</p>
+                <p style="color:#c2410c;font-weight:bold">
+                  Saldo pendiente: ${money(Math.max(0,saldoPendiente))}
+                </p>
+                ${saldoPendiente < 0 ? `
+                  <p style="color:#15803d;font-weight:bold">
+                    Crédito a favor: ${money(Math.abs(saldoPendiente))}
+                  </p>
+                ` : ""}
               </div>
             `;
           }).join("")
         : '<p class="small">Todavía no hay proveedores registrados.</p>';
     }
 
+    // Historial de pagos con fecha, hora y saldo después de cada pago.
     if(pagosLista){
-      pagos.sort((a,b) => String(b.fecha || "").localeCompare(String(a.fecha || "")));
+      if(resultados[1].status === "rejected"){
+        pagosLista.innerHTML =
+          '<p class="small">No se pudieron cargar los pagos. Revisá la conexión y los permisos.</p>';
+      }else{
+        pagos.sort((a,b) =>
+          new Date(b.creadoEn || b.fecha || 0) -
+          new Date(a.creadoEn || a.fecha || 0)
+        );
 
-      pagosLista.innerHTML = pagos.length
-        ? pagos.map(p => `
-            <div class="card">
-              <b>${esc(p.proveedorNombre || "Proveedor")}</b>
-              <p>Fecha: ${esc(p.fecha || "-")}</p>
-              <p>Importe: ${money(Number(p.importe || 0))}</p>
-              <p>Medio: ${esc(p.medio || "-")}</p>
-              <p>Observaciones: ${esc(p.observaciones || "-")}</p>
-            </div>
-          `).join("")
-        : '<p class="small">Todavía no hay pagos registrados.</p>';
+        pagosLista.innerHTML = pagos.length
+          ? pagos.map(p => {
+              const fechaCompleta = p.creadoEn
+                ? new Date(p.creadoEn)
+                : new Date((p.fecha || "") + "T00:00:00");
+
+              const fechaTexto = !isNaN(fechaCompleta.getTime())
+                ? fechaCompleta.toLocaleDateString("es-AR")
+                : (p.fecha || "-");
+
+              const horaTexto = p.creadoEn && !isNaN(fechaCompleta.getTime())
+                ? fechaCompleta.toLocaleTimeString("es-AR", {
+                    hour: "2-digit",
+                    minute: "2-digit"
+                  })
+                : "Hora no disponible";
+
+              const saldoDespues = saldosPorPago[p.id];
+
+              return `
+                <div class="card">
+                  <b>${esc(p.proveedorNombre || "Proveedor")}</b>
+                  <p>Fecha: ${esc(fechaTexto)}</p>
+                  <p>Hora: ${esc(horaTexto)}</p>
+                  <p><b>Importe pagado:</b> ${money(Number(p.importe || 0))}</p>
+                  <p>Medio: ${esc(p.medio || "-")}</p>
+                  <p>Observaciones: ${esc(p.observaciones || "-")}</p>
+                  ${saldoDespues !== undefined ? `
+                    <p style="color:#c2410c;font-weight:bold">
+                      Saldo después del pago: ${money(Math.max(0,saldoDespues))}
+                    </p>
+                    ${saldoDespues < 0 ? `
+                      <p style="color:#15803d;font-weight:bold">
+                        Crédito a favor: ${money(Math.abs(saldoDespues))}
+                      </p>
+                    ` : ""}
+                  ` : ""}
+                </div>
+              `;
+            }).join("")
+          : '<p class="small">Todavía no hay pagos registrados.</p>';
+      }
     }
 
-        const deudasLista = document.getElementById("proveedoresDeudasLista");
-
+    // Historial de nuevas deudas.
     if(deudasLista){
-      deudas.sort((a,b) =>
-        String(b.fecha || "").localeCompare(String(a.fecha || ""))
-      );
+      if(resultados[2].status === "rejected"){
+        deudasLista.innerHTML =
+          '<p class="small">No se pudieron cargar las nuevas deudas.</p>';
+      }else{
+        deudas.sort((a,b) =>
+          String(b.fecha || "").localeCompare(String(a.fecha || ""))
+        );
 
-      deudasLista.innerHTML = deudas.length
-        ? deudas.map(d => `
-            <div class="card">
-              <b>${esc(d.proveedorNombre || "Proveedor")}</b>
-              <p>Fecha: ${esc(d.fecha || "-")}</p>
-              <p>Importe: ${money(Number(d.importe || 0))}</p>
-              <p>Detalle: ${esc(d.observaciones || "-")}</p>
-            </div>
-          `).join("")
-        : '<p class="small">Todavía no hay nuevas deudas registradas.</p>';
+        deudasLista.innerHTML = deudas.length
+          ? deudas.map(d => `
+              <div class="card">
+                <b>${esc(d.proveedorNombre || "Proveedor")}</b>
+                <p>Fecha: ${esc(d.fecha || "-")}</p>
+                <p>Importe: ${money(Number(d.importe || 0))}</p>
+                <p>Detalle: ${esc(d.observaciones || "-")}</p>
+              </div>
+            `).join("")
+          : '<p class="small">Todavía no hay nuevas deudas registradas.</p>';
+      }
     }
 
-   }catch(error){
+  }catch(error){
     console.error("Error cargando proveedores:", error);
 
-    const deudasLista = document.getElementById("proveedoresDeudasLista");
-
     if(lista){
-      lista.innerHTML = '<p class="small">No se pudieron cargar los proveedores.</p>';
+      lista.innerHTML =
+        '<p class="small">No se pudieron cargar los proveedores.</p>';
     }
-
     if(pagosLista){
-      pagosLista.innerHTML = '<p class="small">No se pudieron cargar los pagos.</p>';
+      pagosLista.innerHTML =
+        '<p class="small">No se pudieron cargar los pagos.</p>';
     }
-
     if(deudasLista){
-      deudasLista.innerHTML = '<p class="small">No se pudieron cargar las nuevas deudas.</p>';
+      deudasLista.innerHTML =
+        '<p class="small">No se pudieron cargar las nuevas deudas.</p>';
     }
-
     if(selector){
       selector.innerHTML = '<option value="">Error al cargar proveedores</option>';
     }
-
     if(deudaSelector){
       deudaSelector.innerHTML = '<option value="">Error al cargar proveedores</option>';
     }
   }
-    if(lista) lista.innerHTML = '<p class="small">No se pudieron cargar los proveedores.</p>';
-    if(pagosLista) pagosLista.innerHTML = '<p class="small">No se pudieron cargar los pagos.</p>';
-  }
+}
 
   // =====================================
 // CAJA - DISTRIBUIDORA N.A.A.
