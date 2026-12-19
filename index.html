@@ -930,17 +930,22 @@ onclick="createPromotion()">
     <h2>💰 Caja</h2>
     <p class="small">Control de apertura, ingresos y cierre de caja.</p>
 
-    <h3>Apertura de caja</h3>
-    <div class="row">
-      <label>Dinero inicial en efectivo ($)
-        <input id="cajaInicialEfectivo" type="number" min="0" step="0.01" placeholder="0">
-      </label>
-      <label>Dinero inicial por transferencia ($)
-        <input id="cajaInicialTransferencia" type="number" min="0" step="0.01" placeholder="0">
-      </label>
-    </div>
+    
+    <div id="cajaAperturaPanel">
+  <h3>🔓 Apertura de caja</h3>
 
-    <button class="primary" onclick="abrirCaja()">Abrir caja</button>
+  <div class="row">
+    <label>Dinero inicial en efectivo ($)
+      <input id="cajaInicialEfectivo" type="number" min="0" step="0.01" placeholder="0">
+    </label>
+
+    <label>Dinero inicial por transferencia ($)
+      <input id="cajaInicialTransferencia" type="number" min="0" step="0.01" placeholder="0">
+    </label>
+  </div>
+
+  <button class="primary" onclick="abrirCaja()">Abrir caja</button>
+</div>
 
     <h3>Registrar movimiento</h3>
     <div class="row">
@@ -1061,8 +1066,11 @@ onclick="createPromotion()">
 </div>
   
 
-    <button class="primary" onclick="cerrarCaja()">Cerrar caja</button>
-  </div>
+    <div id="cajaCerrarPanel" style="display:none">
+  <button class="primary" onclick="cerrarCaja()">
+    🔒 Cerrar caja
+  </button>
+</div>
 </section>
   <section id="ventaDirecta" class="screen">
 
@@ -3446,18 +3454,32 @@ async function obtenerEstadoCajaActual(){
 
 async function renderCaja(){
   const contenedor = document.getElementById("cajaEstado");
+  const aperturaPanel = document.getElementById("cajaAperturaPanel");
+  const cierrePanel = document.getElementById("cajaCerrarPanel");
+
   if(!contenedor) return;
 
   try{
     const estado = await obtenerEstadoCajaActual();
 
     if(!estado.abierta){
+
+      if(aperturaPanel) aperturaPanel.style.display = "block";
+      if(cierrePanel) cierrePanel.style.display = "none";
+
       contenedor.innerHTML = `
-        <p><strong>Estado:</strong> Caja cerrada</p>
-        <p class="small">No hay una caja abierta actualmente.</p>
+        <div style="padding:15px;border:1px solid #dc2626;border-radius:10px">
+          <h3 style="color:#dc2626">🔴 CAJA CERRADA</h3>
+          <p>No hay una caja abierta actualmente.</p>
+          <p class="small">Para comenzar a registrar movimientos, primero debés abrir la caja.</p>
+        </div>
       `;
+
       return;
     }
+
+    if(aperturaPanel) aperturaPanel.style.display = "none";
+    if(cierrePanel) cierrePanel.style.display = "block";
 
     const saldo = calcularSaldoCaja(estado.movimientos);
 
@@ -3473,12 +3495,22 @@ async function renderCaja(){
       `).join("");
 
     contenedor.innerHTML = `
-      <h3>🟢 Caja abierta</h3>
-      <p>Efectivo disponible: <strong>${money(saldo.efectivo)}</strong></p>
-      <p>Transferencias: <strong>${money(saldo.transferencia)}</strong></p>
-      <p>Total disponible:
-        <strong>${money(saldo.efectivo + saldo.transferencia)}</strong>
-      </p>
+      <div style="padding:15px;border:1px solid #16a34a;border-radius:10px">
+        <h3 style="color:#16a34a">🟢 CAJA ABIERTA</h3>
+
+        <p>Efectivo disponible:
+          <strong>${money(saldo.efectivo)}</strong>
+        </p>
+
+        <p>Transferencias:
+          <strong>${money(saldo.transferencia)}</strong>
+        </p>
+
+        <p>Total disponible:
+          <strong>${money(saldo.efectivo + saldo.transferencia)}</strong>
+        </p>
+      </div>
+
       <hr>
       <h3>Movimientos de esta caja</h3>
       ${movimientos || "<p class='small'>Todavía no hay movimientos.</p>"}
@@ -13518,21 +13550,22 @@ async function guardarReclamo(){
       return;
     }
 
-    const solucion = prompt(
-      "ELEGIR SOLUCIÓN\n\n" +
-      "1 - Reposición de mercadería\n" +
-      "2 - Saldo a favor del cliente\n" +
-      "3 - Devolución de dinero en efectivo\n" +
-      "4 - Devolución de dinero por transferencia\n\n" +
-      "Ingresá una opción del 1 al 4:"
-    );
+   const solucion = prompt(
+  "ELEGIR SOLUCIÓN\n\n" +
+  "1 - Reposición de mercadería\n" +
+  "2 - Saldo a favor del cliente\n" +
+  "3 - Devolución de dinero en efectivo\n" +
+  "4 - Devolución de dinero por transferencia\n" +
+  "5 - Descontar del total de la boleta (solo si no fue cobrada ni rendida)\n\n" +
+  "Ingresá una opción del 1 al 5:"
+);
 
-    if(solucion === null) return;
+if(solucion === null) return;
 
-    if(!["1","2","3","4"].includes(solucion)){
-      alert("Opción no válida.");
-      return;
-    }
+if(!["1","2","3","4","5"].includes(solucion)){
+  alert("Opción no válida.");
+  return;
+}
 
     const importe = Number(c.originalLineTotal || 0);
 
@@ -13540,6 +13573,87 @@ async function guardarReclamo(){
       alert("El importe del reclamo no es válido.");
       return;
     }
+    if(solucion === "5"){
+
+  if(c.esVentaDirecta === true ||
+     (c.sourceCollection && c.sourceCollection !== "orders")){
+    alert("El descuento directo solo está disponible para boletas de pedidos.");
+    return;
+  }
+
+  const orderRef = firebaseDB
+    .collection("orders")
+    .doc(String(c.orderId || ""));
+
+  await firebaseDB.runTransaction(async transaction => {
+
+    const claimActual = await transaction.get(ref);
+    const orderActual = await transaction.get(orderRef);
+
+    if(!claimActual.exists){
+      throw new Error("El reclamo ya no existe.");
+    }
+
+    if(claimActual.data().status !== "pendiente"){
+      throw new Error("El reclamo ya fue gestionado.");
+    }
+
+    if(!orderActual.exists){
+      throw new Error("No se encontró la boleta original.");
+    }
+
+    const boleta = orderActual.data();
+
+    if(boleta.paymentType === "cuenta_corriente"){
+  throw new Error(
+    "Esta boleta es cuenta corriente. Para evitar diferencias en el saldo a cobrar, usá saldo a favor o devolución."
+  );
+}
+
+    if(boleta.rendicionStatus === "rendida" ||
+       boleta.paymentStatus === "cobrado"){
+      throw new Error("La boleta ya fue cobrada o rendida. No se puede aplicar el descuento.");
+    }
+
+    const totalOriginal = Number(boleta.total || 0);
+    const descuentoAnterior = Number(boleta.claimDiscountTotal || 0);
+    const disponible = totalOriginal - descuentoAnterior;
+
+    if(importe <= 0 || importe > disponible){
+      throw new Error("El descuento supera el importe pendiente de la boleta.");
+    }
+
+    const nuevoDescuento = descuentoAnterior + importe;
+    const nuevoTotal = totalOriginal - nuevoDescuento;
+
+    transaction.update(orderRef,{
+      claimDiscountTotal: nuevoDescuento,
+      claimAdjustedTotal: nuevoTotal,
+      claimLastDiscountId: claimId,
+      claimLastDiscountBy: administrador,
+      claimLastDiscountAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+
+    transaction.update(ref,{
+      status: "descuento_aplicado",
+      resolution: "descuento_boleta",
+      discountAmount: importe,
+      approvedBy: administrador,
+      approvedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+
+  });
+
+  alert(
+    "DESCUENTO APLICADO CORRECTAMENTE\n\n" +
+    "Boleta: " + (c.boletaNumber || "") + "\n" +
+    "Descuento: $" + money(importe) + "\n\n" +
+    "El total original se conservó y el descuento quedó registrado."
+  );
+
+  await renderClaims();
+  return;
+}
 
     if(solucion === "1"){
       await ref.update({
@@ -13681,7 +13795,9 @@ const cantidadTexto = c.quantityUnits !== undefined
          <div>${esc(String(c.productName || "Producto"))}${c.presentation ? " - " + esc(String(c.presentation)) : ""} · Cantidad reclamada: ${esc(cantidadTexto)}</div>
          <div class="small">
   Motivo: ${esc(motivo)} · Estado:
-  <b>${esc(estado.replaceAll("_"," ").toUpperCase())}</b>
+  <b style="color:${estado === "descuento_aplicado" ? "#16a34a" : estado === "pendiente" ? "#d97706" : "#64748b"}">
+  ${estado === "descuento_aplicado" ? "DESCUENTO APLICADO" : esc(estado.replaceAll("_"," ").toUpperCase())}
+</b>
 </div>
 
 ${estado === "pendiente" ? `
@@ -15078,7 +15194,17 @@ async function registrarRendicionBoleta(id){
         return;
       }
 
-      const total = Number(boleta.total || 0);
+      const totalOriginal = Number(boleta.total || 0);
+const descuentoReclamos = Number(boleta.claimDiscountTotal || 0);
+
+const total = Math.max(
+  0,
+  Number(
+    boleta.claimAdjustedTotal !== undefined
+      ? boleta.claimAdjustedTotal
+      : totalOriginal - descuentoReclamos
+  )
+);
 
       const efectivoTexto = prompt(
         "RENDICIÓN DE BOLETA N.º " +
@@ -15097,9 +15223,13 @@ async function registrarRendicionBoleta(id){
       }
 
       const transferenciaTexto = prompt(
-        "¿Cuánto recibiste por TRANSFERENCIA?",
-        "0"
-      );
+  "¿Cuánto recibiste por TRANSFERENCIA?\n\n" +
+  "Total de boleta: $" + money(total) + "\n" +
+  "Efectivo ingresado: $" + money(efectivo) + "\n" +
+  "Transferencia restante sugerida: $" +
+  money(Math.max(0, total - efectivo)),
+  String(Math.max(0, total - efectivo))
+);
 
       if(transferenciaTexto === null) return;
 
@@ -15226,10 +15356,16 @@ async function registrarRendicionBoleta(id){
         (boleta.boletaNumber || id),
       registroId: String(id),
       datos: {
-        boleta: boleta.boletaNumber || "",
-        cliente: boleta.clientName || "",
-        total: Number(boleta.total || 0),
-        cuentaCorriente: esCuentaCorriente,
+  boleta: boleta.boletaNumber || "",
+  cliente: boleta.clientName || "",
+  totalOriginal: Number(boleta.total || 0),
+  descuentoReclamos: Number(boleta.claimDiscountTotal || 0),
+  totalAjustado: Number(
+    boleta.claimAdjustedTotal !== undefined
+      ? boleta.claimAdjustedTotal
+      : Number(boleta.total || 0) - Number(boleta.claimDiscountTotal || 0)
+  ),
+  cuentaCorriente: esCuentaCorriente,
         efectivo: efectivo,
         transferencia: transferencia,
         sesionCaja: estadoCaja?.sesion || null
